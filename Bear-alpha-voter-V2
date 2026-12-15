@@ -1,0 +1,742 @@
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local guiName = "BlankBlackGui"
+
+-- ===== Settings. Every number marked "uncalibrated" is a guess, not measured on the game =====
+local CONFIG = {
+	PollInterval = 1,
+	PadSearchRadius = 60,     -- studs around a label/anchor to look for the pad; uncalibrated
+	MaxPadSize = 50,          -- ignore parts bigger than this (floors, walls); uncalibrated
+	MaxLabelLength = 80,      -- ignore long texts (rules, full lists); uncalibrated
+	HoverHeight = 3,          -- studs above the pad's top surface to land from; uncalibrated
+	RetryWindow = 6,          -- seconds after a TP during which the position is re-checked; uncalibrated
+	RetryMargin = 4,          -- studs outside the pad footprint that count as "not on it"; uncalibrated
+	MaxRetries = 3,
+	FarDistance = 120,        -- farther than this from the pad = "round is running elsewhere"; uncalibrated
+	UseTouchInterest = true,  -- also fire a touch event if the executor has firetouchinterest; unverified
+}
+
+local DISCORD_LINK = "discordapp.com/users/1199805026722398421"
+
+-- ===== Cleanup of an old copy (every access protected) =====
+local function destroyOld(parent)
+	pcall(function()
+		local old = parent:FindFirstChild(guiName)
+		if old then
+			old:Destroy()
+		end
+	end)
+end
+
+destroyOld(CoreGui)
+destroyOld(playerGui)
+if typeof(gethui) == "function" then
+	local ok, hui = pcall(gethui)
+	if ok and typeof(hui) == "Instance" then
+		destroyOld(hui)
+	end
+end
+
+-- Map list (from the BEAR wiki text you pasted)
+local mapList = {
+	"Arctic Valley",
+	"Haunted Mansion",
+	"Lab",
+	"Backrooms",
+	"Yorick's Resting Place",
+	"Abandoned School",
+	"Cheese Factory",
+	"Sewage Domain",
+	"Hospital Nightmare",
+	"Hospital Nightmare: Resurrection",
+	"The Final Hour",
+	"Happy Terror",
+	"Monochrome",
+	"Underwater Woods",
+	"Anemoia",
+	"SOS",
+	"Assembly",
+	"Crazy Port",
+	"The Alien From Neptune",
+	"Astrophe",
+	"System Crypt",
+	"Captain's Cove",
+	"Brick Bay Zoo",
+	"Sunset Plain",
+	"Cyanotype",
+	"Lone House",
+	"Area 51",
+	"Unwelcome Station"
+}
+
+-- Optional custom colors for specific maps
+local mapColors = {
+	["Arctic Valley"] = {
+		normal = Color3.fromRGB(58, 28, 92),
+		selected = Color3.fromRGB(92, 46, 145),
+		normalText = Color3.fromRGB(232, 218, 255),
+		selectedText = Color3.fromRGB(255, 255, 255)
+	}
+}
+
+local selectedMap = mapList[1]
+local autoVoteEnabled = false
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = guiName
+screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 100
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+-- Parent: gethui() if the executor has it, then CoreGui, then PlayerGui
+local function attachGui(gui)
+	if typeof(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and typeof(hui) == "Instance" then
+			if pcall(function() gui.Parent = hui end) and gui.Parent == hui then
+				return
+			end
+		end
+	end
+	if pcall(function() gui.Parent = CoreGui end) and gui.Parent == CoreGui then
+		return
+	end
+	gui.Parent = playerGui
+end
+attachGui(screenGui)
+
+-- ===== GUI =====
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.fromOffset(350, 265)
+mainFrame.Position = UDim2.new(0.5, -175, 0.5, -132)
+mainFrame.BackgroundColor3 = Color3.fromRGB(14, 14, 16)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Parent = screenGui
+
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 8)
+mainCorner.Parent = mainFrame
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = Color3.fromRGB(42, 42, 48)
+mainStroke.Thickness = 1
+mainStroke.Parent = mainFrame
+
+local topBar = Instance.new("Frame")
+topBar.Name = "TopBar"
+topBar.Size = UDim2.new(1, 0, 0, 34)
+topBar.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+topBar.BorderSizePixel = 0
+topBar.Active = true
+topBar.Parent = mainFrame
+
+local topCorner = Instance.new("UICorner")
+topCorner.CornerRadius = UDim.new(0, 8)
+topCorner.Parent = topBar
+
+local topFill = Instance.new("Frame")
+topFill.Size = UDim2.new(1, 0, 0, 10)
+topFill.Position = UDim2.new(0, 0, 1, -10)
+topFill.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+topFill.BorderSizePixel = 0
+topFill.Parent = topBar
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -106, 1, 0)
+titleLabel.Position = UDim2.fromOffset(10, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.RichText = true
+titleLabel.Text = '<font color="#3B6FD8">BEAR Map Voter</font>'
+titleLabel.TextColor3 = Color3.fromRGB(59, 111, 216)
+titleLabel.TextSize = 12
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.TextTruncate = Enum.TextTruncate.AtEnd
+titleLabel.Parent = topBar
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.fromOffset(28, 24)
+toggleBtn.Position = UDim2.new(1, -34, 0.5, -12)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(34, 34, 40)
+toggleBtn.BorderSizePixel = 0
+toggleBtn.Text = "-"
+toggleBtn.TextColor3 = Color3.fromRGB(220, 220, 228)
+toggleBtn.TextSize = 15
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.Parent = topBar
+
+local toggleCorner = Instance.new("UICorner")
+toggleCorner.CornerRadius = UDim.new(0, 5)
+toggleCorner.Parent = toggleBtn
+
+local discordBtn = Instance.new("TextButton")
+discordBtn.Name = "DiscordButton"
+discordBtn.Size = UDim2.fromOffset(56, 24)
+discordBtn.Position = UDim2.new(1, -96, 0.5, -12)
+discordBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+discordBtn.BorderSizePixel = 0
+discordBtn.Text = "Discord"
+discordBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+discordBtn.TextSize = 11
+discordBtn.Font = Enum.Font.GothamBold
+discordBtn.Parent = topBar
+
+local discordCorner = Instance.new("UICorner")
+discordCorner.CornerRadius = UDim.new(0, 5)
+discordCorner.Parent = discordBtn
+
+local bodyFrame = Instance.new("Frame")
+bodyFrame.Name = "BodyFrame"
+bodyFrame.Size = UDim2.new(1, -16, 1, -48)
+bodyFrame.Position = UDim2.fromOffset(8, 40)
+bodyFrame.BackgroundColor3 = Color3.fromRGB(10, 10, 12)
+bodyFrame.BorderSizePixel = 0
+bodyFrame.Parent = mainFrame
+
+local bodyCorner = Instance.new("UICorner")
+bodyCorner.CornerRadius = UDim.new(0, 6)
+bodyCorner.Parent = bodyFrame
+
+local scrollFrame = Instance.new("ScrollingFrame")
+scrollFrame.Name = "MapScroll"
+scrollFrame.Size = UDim2.new(1, -12, 1, -70)
+scrollFrame.Position = UDim2.fromOffset(6, 6)
+scrollFrame.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+scrollFrame.BorderSizePixel = 0
+scrollFrame.ScrollBarThickness = 4
+scrollFrame.ScrollBarImageColor3 = Color3.fromRGB(70, 70, 80)
+scrollFrame.CanvasSize = UDim2.fromOffset(0, 0)
+scrollFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scrollFrame.Parent = bodyFrame
+
+local scrollCorner = Instance.new("UICorner")
+scrollCorner.CornerRadius = UDim.new(0, 5)
+scrollCorner.Parent = scrollFrame
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, 4)
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+listLayout.Parent = scrollFrame
+
+local listPadding = Instance.new("UIPadding")
+listPadding.PaddingTop = UDim.new(0, 4)
+listPadding.PaddingBottom = UDim.new(0, 4)
+listPadding.PaddingLeft = UDim.new(0, 4)
+listPadding.PaddingRight = UDim.new(0, 4)
+listPadding.Parent = scrollFrame
+
+local tpButton = Instance.new("TextButton")
+tpButton.Name = "TpVoteButton"
+tpButton.Size = UDim2.new(0.64, -9, 0, 32)
+tpButton.Position = UDim2.new(0, 6, 1, -56)
+tpButton.BackgroundColor3 = Color3.fromRGB(36, 36, 44)
+tpButton.BorderSizePixel = 0
+tpButton.Text = "VOTE: " .. selectedMap
+tpButton.TextColor3 = Color3.fromRGB(235, 235, 242)
+tpButton.TextSize = 12
+tpButton.Font = Enum.Font.GothamBold
+tpButton.TextTruncate = Enum.TextTruncate.AtEnd
+tpButton.Parent = bodyFrame
+
+local tpCorner = Instance.new("UICorner")
+tpCorner.CornerRadius = UDim.new(0, 5)
+tpCorner.Parent = tpButton
+
+local autoVoteButton = Instance.new("TextButton")
+autoVoteButton.Name = "AutoVoteButton"
+autoVoteButton.Size = UDim2.new(0.36, -9, 0, 32)
+autoVoteButton.Position = UDim2.new(0.64, 3, 1, -56)
+autoVoteButton.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+autoVoteButton.BorderSizePixel = 0
+autoVoteButton.Text = "Auto Vote: OFF"
+autoVoteButton.TextColor3 = Color3.fromRGB(190, 190, 202)
+autoVoteButton.TextSize = 11
+autoVoteButton.Font = Enum.Font.GothamBold
+autoVoteButton.TextTruncate = Enum.TextTruncate.AtEnd
+autoVoteButton.Parent = bodyFrame
+
+local autoCorner = Instance.new("UICorner")
+autoCorner.CornerRadius = UDim.new(0, 5)
+autoCorner.Parent = autoVoteButton
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Name = "StatusLabel"
+statusLabel.Size = UDim2.new(1, -12, 0, 18)
+statusLabel.Position = UDim2.new(0, 6, 1, -21)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Select a map, then VOTE or Auto Vote"
+statusLabel.TextColor3 = Color3.fromRGB(150, 150, 162)
+statusLabel.TextSize = 11
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.TextTruncate = Enum.TextTruncate.AtEnd
+statusLabel.Parent = bodyFrame
+
+local itemButtons = {}
+local function refreshSelection()
+	for name, btn in pairs(itemButtons) do
+		local custom = mapColors[name]
+		local isSelected = (name == selectedMap)
+
+		if custom then
+			btn.BackgroundColor3 = isSelected and custom.selected or custom.normal
+			btn.TextColor3 = isSelected and custom.selectedText or custom.normalText
+		elseif isSelected then
+			btn.BackgroundColor3 = Color3.fromRGB(52, 52, 64)
+			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		else
+			btn.BackgroundColor3 = Color3.fromRGB(22, 22, 27)
+			btn.TextColor3 = Color3.fromRGB(190, 190, 200)
+		end
+	end
+	tpButton.Text = "VOTE: " .. selectedMap
+end
+
+-- Auto-vote state (the watcher below reads these)
+local hasVoted = false
+local lastVotedPad = nil
+local lastTpTime = 0
+local retriesUsed = 0
+local farSeen = false
+
+for i, mapName in ipairs(mapList) do
+	local btn = Instance.new("TextButton")
+	btn.Name = "Map_" .. i
+	btn.LayoutOrder = i
+	btn.Size = UDim2.new(1, 0, 0, 25)
+	btn.BackgroundColor3 = Color3.fromRGB(22, 22, 27)
+	btn.BorderSizePixel = 0
+	btn.Text = "  " .. mapName
+	btn.TextColor3 = Color3.fromRGB(190, 190, 200)
+	btn.TextSize = 12
+	btn.Font = Enum.Font.Gotham
+	btn.TextXAlignment = Enum.TextXAlignment.Left
+	btn.Parent = scrollFrame
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 4)
+	c.Parent = btn
+
+	btn.MouseButton1Click:Connect(function()
+		selectedMap = mapName
+		hasVoted = false
+		lastVotedPad = nil
+		retriesUsed = 0
+		farSeen = false
+		refreshSelection()
+	end)
+
+	itemButtons[mapName] = btn
+end
+refreshSelection()
+
+-- ===== Text matching =====
+local function normalizeText(s)
+	s = string.gsub(s, "<[^>]*>", "")       -- strip RichText tags
+	s = string.gsub(s, "\u{2019}", "'")     -- curly apostrophe -> straight
+	s = string.lower(s)
+	s = string.gsub(s, "%s+", " ")
+	s = string.gsub(s, "^ +", "")
+	s = string.gsub(s, " +$", "")
+	return s
+end
+
+local function isWordChar(ch)
+	return ch ~= "" and string.find(ch, "^%w$") ~= nil
+end
+
+local function containsWholePhrase(haystack, needle)
+	local init = 1
+	while true do
+		local s, e = string.find(haystack, needle, init, true)
+		if not s then
+			return false
+		end
+		local before = s > 1 and string.sub(haystack, s - 1, s - 1) or ""
+		local after = e < #haystack and string.sub(haystack, e + 1, e + 1) or ""
+		if not isWordChar(before) and not isWordChar(after) then
+			return true
+		end
+		init = s + 1
+	end
+end
+
+-- Longest names first, so "Hospital Nightmare: Resurrection" wins over "Hospital Nightmare"
+local sortedMapKeys = {}
+for _, name in ipairs(mapList) do
+	table.insert(sortedMapKeys, { name = name, key = normalizeText(name) })
+end
+table.sort(sortedMapKeys, function(a, b)
+	return #a.key > #b.key
+end)
+
+local function matchedMapName(text)
+	if typeof(text) ~= "string" then
+		return nil
+	end
+	local t = normalizeText(text)
+	if t == "" or #t > CONFIG.MaxLabelLength then
+		return nil
+	end
+	for _, entry in ipairs(sortedMapKeys) do
+		if containsWholePhrase(t, entry.key) then
+			return entry.name
+		end
+	end
+	return nil
+end
+
+-- ===== Pad discovery =====
+local PAD_HINTS = { "pad", "vote", "plate" }
+local SCREEN_HINTS = { "screen", "board", "sign", "tv", "display" }
+
+local function nameContainsAny(lowerName, list)
+	for _, word in ipairs(list) do
+		if string.find(lowerName, word, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function belongsToCharacter(part)
+	local model = part:FindFirstAncestorOfClass("Model")
+	return model ~= nil and model:FindFirstChildOfClass("Humanoid") ~= nil
+end
+
+local function getLabelAnchor(label)
+	local gui = label:FindFirstAncestorWhichIsA("SurfaceGui") or label:FindFirstAncestorWhichIsA("BillboardGui")
+	if not gui then
+		return nil
+	end
+	local adornee = gui.Adornee or gui.Parent
+	if adornee and adornee:IsA("BasePart") then
+		return adornee
+	end
+	return nil
+end
+
+-- Returns score, hinted. Score is nil when the part is not a plausible pad.
+local function scorePad(part, anchorPos)
+	local size = part.Size
+	if math.max(size.X, size.Y, size.Z) > CONFIG.MaxPadSize then
+		return nil
+	end
+	local lower = string.lower(part.Name)
+	local touch = part:FindFirstChildOfClass("TouchTransmitter") ~= nil   -- unverified: pads carry a touch interest on the client
+	local hinted = nameContainsAny(lower, PAD_HINTS)
+	local flat = size.Y <= 2 and math.max(size.X, size.Z) >= 2
+	if not (touch or hinted or flat) then
+		return nil, hinted
+	end
+
+	local score = 0
+	if touch then score += 40 end
+	if hinted then score += 35 end
+	if flat then score += 25 end
+	if nameContainsAny(lower, SCREEN_HINTS) then score -= 50 end
+	if anchorPos then
+		score -= math.clamp((part.Position - anchorPos).Magnitude * 0.3, 0, 35)
+	end
+	return score, hinted
+end
+
+local function considerPart(state, part, anchorPos, via, strict)
+	if belongsToCharacter(part) then
+		return
+	end
+	local score, hinted = scorePad(part, anchorPos)
+	if score and (not strict or hinted) and score > state.score then
+		state.score = score
+		state.part = part
+		state.via = via
+	end
+end
+
+local function considerRoot(state, root, anchorPos, exclude, via, strict)
+	for _, desc in ipairs(root:GetDescendants()) do
+		if desc:IsA("BasePart") and desc ~= exclude then
+			if not anchorPos or (desc.Position - anchorPos).Magnitude <= CONFIG.PadSearchRadius then
+				considerPart(state, desc, anchorPos, via, strict)
+			end
+		end
+	end
+end
+
+-- One pass over workspace. Returns pad part and how it was found, or nil.
+local function findVotePad(targetName)
+	local lowerTarget = normalizeText(targetName)
+	local state = { part = nil, score = -math.huge, via = nil }
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+			if matchedMapName(obj.Text) == targetName then
+				local screenPart = getLabelAnchor(obj)
+				if screenPart then
+					local root = screenPart:FindFirstAncestorOfClass("Model") or screenPart.Parent
+					if root then
+						considerRoot(state, root, screenPart.Position, screenPart, "label", false)
+					end
+				end
+			end
+		elseif obj:IsA("StringValue") then
+			if matchedMapName(obj.Value) == targetName then
+				local holder = obj.Parent
+				if holder and holder:IsA("BasePart") then
+					considerPart(state, holder, nil, "stringvalue", false)
+				elseif holder and holder:IsA("Model") then
+					considerRoot(state, holder, holder:GetPivot().Position, nil, "stringvalue", false)
+				end
+			end
+		elseif obj:IsA("BasePart") or obj:IsA("Model") or obj:IsA("Folder") then
+			if string.find(string.lower(obj.Name), lowerTarget, 1, true) and matchedMapName(obj.Name) == targetName then
+				if obj:IsA("BasePart") then
+					considerPart(state, obj, nil, "partname", false)
+				else
+					-- A model named after the map may be the loaded map itself, so only accept pad-like names inside it
+					local pos = obj:IsA("Model") and obj:GetPivot().Position or nil
+					considerRoot(state, obj, pos, nil, "modelname", true)
+				end
+			end
+		end
+	end
+
+	return state.part, state.via
+end
+
+-- ===== Vote action: teleport onto the pad (and optionally fire a touch) =====
+local function voteOnPad(pad, isAuto)
+	local character = player.Character
+	local hrp = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not hrp or not humanoid or humanoid.Health <= 0 then
+		if not isAuto then
+			statusLabel.Text = "Character not ready"
+		end
+		return false
+	end
+	if not pad or not pad.Parent then
+		return false
+	end
+
+	-- Half of the pad's vertical extent in world space, correct even if the pad is rotated
+	local cf = pad.CFrame
+	local halfHeight = (math.abs(cf.UpVector.Y) * pad.Size.Y
+		+ math.abs(cf.RightVector.Y) * pad.Size.X
+		+ math.abs(cf.LookVector.Y) * pad.Size.Z) / 2
+
+	local target = Vector3.new(pad.Position.X, pad.Position.Y + halfHeight + CONFIG.HoverHeight, pad.Position.Z)
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.CFrame = CFrame.new(target) * hrp.CFrame.Rotation
+
+	if CONFIG.UseTouchInterest and typeof(firetouchinterest) == "function" then
+		pcall(function()
+			firetouchinterest(hrp, pad, 0)
+			task.wait()
+			firetouchinterest(hrp, pad, 1)
+		end)
+	end
+
+	print(("[BEAR] %s -> %s"):format(selectedMap, pad:GetFullName()))
+	return true
+end
+
+local function isOffPad(hrp, pad)
+	local rel = pad.CFrame:PointToObjectSpace(hrp.Position)
+	return math.abs(rel.X) > pad.Size.X / 2 + CONFIG.RetryMargin
+		or math.abs(rel.Z) > pad.Size.Z / 2 + CONFIG.RetryMargin
+		or rel.Y < -pad.Size.Y / 2 - 6
+end
+
+-- ===== Buttons =====
+tpButton.MouseButton1Click:Connect(function()
+	local ok, pad, via = pcall(findVotePad, selectedMap)
+	if not ok then
+		warn("[BEAR] pad scan failed:", pad)
+		statusLabel.Text = "Error (see console)"
+	elseif not pad then
+		statusLabel.Text = "Pad not found - press Scan"
+	else
+		local okVote, voted = pcall(voteOnPad, pad, false)
+		if okVote and voted then
+			statusLabel.Text = "Voted: " .. selectedMap .. " (" .. tostring(via) .. ")"
+		elseif not okVote then
+			warn("[BEAR] VOTE failed:", voted)
+			statusLabel.Text = "Error (see console)"
+		end
+	end
+end)
+
+discordBtn.MouseButton1Click:Connect(function()
+	local clip = setclipboard or toclipboard
+	if typeof(clip) == "function" and pcall(clip, DISCORD_LINK) then
+		statusLabel.Text = "Discord link copied"
+		discordBtn.Text = "Copied!"
+		task.delay(1.5, function()
+			if discordBtn.Parent then
+				discordBtn.Text = "Discord"
+			end
+		end)
+	else
+		statusLabel.Text = "Copy not supported: " .. DISCORD_LINK
+	end
+end)
+
+local function refreshAutoButton()
+	if autoVoteEnabled then
+		autoVoteButton.Text = "Auto Vote: ON"
+		autoVoteButton.BackgroundColor3 = Color3.fromRGB(42, 92, 58)
+		autoVoteButton.TextColor3 = Color3.fromRGB(240, 255, 244)
+	else
+		autoVoteButton.Text = "Auto Vote: OFF"
+		autoVoteButton.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+		autoVoteButton.TextColor3 = Color3.fromRGB(190, 190, 202)
+	end
+end
+
+autoVoteButton.MouseButton1Click:Connect(function()
+	autoVoteEnabled = not autoVoteEnabled
+	hasVoted = false
+	lastVotedPad = nil
+	retriesUsed = 0
+	farSeen = false
+	refreshAutoButton()
+	statusLabel.Text = autoVoteEnabled and ("Watching for: " .. selectedMap) or "Auto Vote paused"
+end)
+refreshAutoButton()
+
+-- ===== Auto-vote watcher =====
+local lastAutoState = nil
+local function setAutoState(state, text)
+	if state ~= lastAutoState then
+		lastAutoState = state
+		print("[BEAR] auto state:", state, "|", selectedMap)
+	end
+	statusLabel.Text = text
+end
+
+task.spawn(function()
+	while screenGui.Parent do
+		if autoVoteEnabled then
+			local ok, pad, via = pcall(findVotePad, selectedMap)
+			if not ok then
+				warn("[BEAR] pad scan failed:", pad)
+				setAutoState("scan-error", "Scan error (see console)")
+			elseif not pad then
+				hasVoted = false
+				lastVotedPad = nil
+				retriesUsed = 0
+				farSeen = false
+				setAutoState("searching", "Waiting for: " .. selectedMap)
+			else
+				if pad ~= lastVotedPad then
+					hasVoted = false
+					retriesUsed = 0
+					farSeen = false
+				end
+
+				local character = player.Character
+				local hrp = character and character:FindFirstChild("HumanoidRootPart")
+
+				-- Round-trip detection: we went far away (round running) and came back, so vote again
+				if hasVoted and hrp then
+					local dist = (hrp.Position - pad.Position).Magnitude
+					if dist > CONFIG.FarDistance then
+						farSeen = true
+					elseif farSeen then
+						hasVoted = false
+						retriesUsed = 0
+						farSeen = false
+					end
+				end
+
+				if not hasVoted then
+					local okVote, voted = pcall(voteOnPad, pad, true)
+					if okVote and voted then
+						hasVoted = true
+						lastVotedPad = pad
+						lastTpTime = os.clock()
+						setAutoState("teleported", "Auto Voted: " .. selectedMap .. " (" .. tostring(via) .. ")")
+					elseif not okVote then
+						warn("[BEAR] vote failed:", voted)
+						setAutoState("vote-error", "Vote error (see console)")
+					else
+						setAutoState("blocked", "Pad found, character not ready")
+					end
+				elseif hrp and os.clock() - lastTpTime <= CONFIG.RetryWindow
+					and retriesUsed < CONFIG.MaxRetries and isOffPad(hrp, pad) then
+					retriesUsed += 1
+					if pcall(voteOnPad, pad, true) then
+						lastTpTime = os.clock()
+					end
+					setAutoState("retry", "Retry " .. retriesUsed .. "/" .. CONFIG.MaxRetries)
+				else
+					setAutoState("on-pad", "Voted: " .. selectedMap .. " (waiting)")
+				end
+			end
+		end
+		task.wait(CONFIG.PollInterval)
+	end
+end)
+
+-- ===== Dragging (touch + mouse) =====
+local dragging = false
+local dragInput = nil
+local dragStart = nil
+local startPos = nil
+
+local function updateDrag(input)
+	local delta = input.Position - dragStart
+	mainFrame.Position = UDim2.new(
+		startPos.X.Scale,
+		startPos.X.Offset + delta.X,
+		startPos.Y.Scale,
+		startPos.Y.Offset + delta.Y
+	)
+end
+
+topBar.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragStart = input.Position
+		startPos = mainFrame.Position
+		dragInput = input
+
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragging = false
+			end
+		end)
+	end
+end)
+
+topBar.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		dragInput = input
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if dragging and input == dragInput then
+		updateDrag(input)
+	end
+end)
+
+-- ===== Collapse / expand =====
+local collapsed = false
+local fullSize = mainFrame.Size
+local collapsedSize = UDim2.fromOffset(mainFrame.Size.X.Offset, 34)
+
+toggleBtn.MouseButton1Click:Connect(function()
+	collapsed = not collapsed
+	bodyFrame.Visible = not collapsed
+	mainFrame.Size = collapsed and collapsedSize or fullSize
+	toggleBtn.Text = collapsed and "+" or "-"
+end)
