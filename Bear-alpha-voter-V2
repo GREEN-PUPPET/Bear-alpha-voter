@@ -1,6 +1,9 @@
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local GuiService = game:GetService("GuiService")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -19,6 +22,7 @@ local CONFIG = {
 	MaxRetries = 3,
 	FarDistance = 120,        -- farther than this from the pad = "round is running elsewhere"; uncalibrated
 	UseTouchInterest = true,  -- also fire a touch event if the executor has firetouchinterest; unverified
+	LoadingTime = 1.5,        -- total seconds the loading screen is shown (fill + fade out)
 }
 
 local DISCORD_LINK = "discordapp.com/users/1199805026722398421"
@@ -110,6 +114,178 @@ local function attachGui(gui)
 end
 attachGui(screenGui)
 
+-- ===== Loading screen =====
+-- Starts right away and runs in its own thread. The main window is created hidden below and is
+-- revealed when the bar is full. If anything errors later in this script, the overlay still removes itself.
+local LOADING_FADE_OUT = 0.3
+local LOADING_FADE_IN = 0.2
+
+local function easeInOutQuad(a)
+	if a < 0.5 then
+		return 2 * a * a
+	end
+	return 1 - ((-2 * a + 2) ^ 2) / 2
+end
+
+local function easeOutBack(a)
+	local c1 = 1.70158
+	local c3 = c1 + 1
+	return 1 + c3 * ((a - 1) ^ 3) + c1 * ((a - 1) ^ 2)
+end
+
+local function playLoadingScreen()
+	local fillTime = math.max(CONFIG.LoadingTime - LOADING_FADE_OUT, 0.2)
+	local inset = GuiService:GetGuiInset()
+
+	-- CanvasGroup so the whole screen can fade in and out with one property
+	local root = Instance.new("CanvasGroup")
+	root.Name = "LoadingScreen"
+	root.Position = UDim2.fromOffset(0, -inset.Y)
+	root.Size = UDim2.new(1, 0, 1, inset.Y)
+	root.BackgroundColor3 = Color3.fromRGB(8, 8, 10)
+	root.BackgroundTransparency = 0.05
+	root.BorderSizePixel = 0
+	root.GroupTransparency = 1
+	root.ZIndex = 100
+	root.Active = true -- swallows clicks while loading
+	root.Parent = screenGui
+
+	local card = Instance.new("Frame")
+	card.Name = "Card"
+	card.AnchorPoint = Vector2.new(0.5, 0.5)
+	card.Position = UDim2.new(0.5, 0, 0.5, inset.Y / 2)
+	card.Size = UDim2.fromOffset(280, 130)
+	card.BackgroundColor3 = Color3.fromRGB(14, 14, 16)
+	card.BorderSizePixel = 0
+	card.Parent = root
+
+	local cardCorner = Instance.new("UICorner")
+	cardCorner.CornerRadius = UDim.new(0, 12)
+	cardCorner.Parent = card
+
+	local cardScale = Instance.new("UIScale")
+	cardScale.Scale = 0.85
+	cardScale.Parent = card
+
+	-- Spinning gradient border
+	local cardStroke = Instance.new("UIStroke")
+	cardStroke.Thickness = 2
+	cardStroke.Color = Color3.new(1, 1, 1)
+	cardStroke.Parent = card
+
+	local borderGradient = Instance.new("UIGradient")
+	borderGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(59, 111, 216)),
+		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(150, 80, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(59, 111, 216))
+	})
+	borderGradient.Parent = cardStroke
+
+	local title = Instance.new("TextLabel")
+	title.BackgroundTransparency = 1
+	title.Position = UDim2.fromOffset(0, 14)
+	title.Size = UDim2.new(1, 0, 0, 28)
+	title.Font = Enum.Font.GothamBold
+	title.Text = "BEAR Map Voter"
+	title.TextColor3 = Color3.fromRGB(59, 111, 216)
+	title.TextSize = 20
+	title.Parent = card
+
+	local stage = Instance.new("TextLabel")
+	stage.BackgroundTransparency = 1
+	stage.Position = UDim2.fromOffset(0, 50)
+	stage.Size = UDim2.new(1, 0, 0, 18)
+	stage.Font = Enum.Font.Gotham
+	stage.Text = "Loading map list"
+	stage.TextColor3 = Color3.fromRGB(150, 150, 162)
+	stage.TextSize = 11
+	stage.Parent = card
+
+	local track = Instance.new("Frame")
+	track.Position = UDim2.new(0.5, -120, 0, 84)
+	track.Size = UDim2.fromOffset(240, 6)
+	track.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
+	track.BorderSizePixel = 0
+	track.Parent = card
+
+	local trackCorner = Instance.new("UICorner")
+	trackCorner.CornerRadius = UDim.new(1, 0)
+	trackCorner.Parent = track
+
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.new(0, 0, 1, 0)
+	fill.BackgroundColor3 = Color3.new(1, 1, 1)
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+
+	local fillCorner = Instance.new("UICorner")
+	fillCorner.CornerRadius = UDim.new(1, 0)
+	fillCorner.Parent = fill
+
+	local fillGradient = Instance.new("UIGradient")
+	fillGradient.Color = ColorSequence.new(Color3.fromRGB(59, 111, 216), Color3.fromRGB(150, 80, 255))
+	fillGradient.Parent = fill
+
+	local pct = Instance.new("TextLabel")
+	pct.BackgroundTransparency = 1
+	pct.Position = UDim2.fromOffset(0, 98)
+	pct.Size = UDim2.new(1, 0, 0, 18)
+	pct.Font = Enum.Font.GothamBold
+	pct.Text = "0%"
+	pct.TextColor3 = Color3.fromRGB(190, 190, 202)
+	pct.TextSize = 11
+	pct.Parent = card
+
+	local startTime = os.clock()
+	while root.Parent do
+		local t = os.clock() - startTime
+		local a = math.clamp(t / fillTime, 0, 1)
+		local eased = easeInOutQuad(a)
+
+		fill.Size = UDim2.new(eased, 0, 1, 0)
+		pct.Text = ("%d%%"):format(math.floor(eased * 100 + 0.5))
+		if a < 0.35 then
+			stage.Text = "Loading map list"
+		elseif a < 0.7 then
+			stage.Text = "Preparing pad finder"
+		else
+			stage.Text = "Starting interface"
+		end
+
+		cardScale.Scale = 0.85 + 0.15 * easeOutBack(math.clamp(t / 0.35, 0, 1))
+		borderGradient.Rotation = (t * 240) % 360
+		root.GroupTransparency = 1 - math.clamp(t / LOADING_FADE_IN, 0, 1)
+
+		if a >= 1 then
+			break
+		end
+		RunService.Heartbeat:Wait()
+	end
+
+	if not root.Parent then
+		return
+	end
+
+	pct.Text = "100%"
+	stage.Text = "Ready"
+
+	local main = screenGui:FindFirstChild("MainFrame")
+	if main then
+		main.Visible = true
+	end
+
+	local fade = TweenService:Create(
+		root,
+		TweenInfo.new(LOADING_FADE_OUT, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+		{ GroupTransparency = 1 }
+	)
+	fade:Play()
+	fade.Completed:Wait()
+	root:Destroy()
+end
+
+task.spawn(playLoadingScreen)
+
 -- ===== GUI =====
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
@@ -118,6 +294,7 @@ mainFrame.Position = UDim2.new(0.5, -175, 0.5, -132)
 mainFrame.BackgroundColor3 = Color3.fromRGB(14, 14, 16)
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
+mainFrame.Visible = false -- shown by the loading screen when it finishes
 mainFrame.Parent = screenGui
 
 local mainCorner = Instance.new("UICorner")
